@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-typewriter-prime: "Courier Prime", "Courier New", Courier, monospace;
+  --font-typewriter-courier: "Courier New", Courier, monospace;
+  --font-typewriter-cutive: "Cutive Mono", "Courier Prime", monospace;
+  --font-typewriter-elite: "Special Elite", "Courier Prime", monospace;
+  --font-mono-ui: "IBM Plex Mono", monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-ui {
+  font-family: var(--font-mono-ui);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle cotton-rag bond paper fiber texture */
+.cotton-paper {
+  background-color: #f6f1e6;
+  background-image:
+    radial-gradient(rgba(120, 104, 80, 0.045) 1px, transparent 0),
+    radial-gradient(rgba(90, 78, 60, 0.03) 1px, transparent 0),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.35) 0%, rgba(235, 226, 208, 0.25) 100%);
+  background-size: 24px 24px, 13px 13px, 100% 100%;
+  background-position: 0 0, 6px 11px, 0 0;
+}
+
+/* Vulcanized rubber platen roller ribbing */
+.platen-roller {
+  background: repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.03) 0px,
+      rgba(255, 255, 255, 0.03) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(
+      180deg,
+      #1a1b1d 0%,
+      #34363a 22%,
+      #25272a 48%,
+      #141517 85%,
+      #0c0d0e 100%
+    );
+}
+
+/* 1950s crinkle enamel cast-metal finish */
+.crinkle-enamel {
+  background-color: #363c38;
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.04) 1px, transparent 0),
+    radial-gradient(rgba(0, 0, 0, 0.16) 1px, transparent 0),
+    linear-gradient(180deg, #404742 0%, #2d322f 100%);
+  background-size: 4px 4px, 3px 3px, 100% 100%;
+  background-position: 0 0, 1px 2px, 0 0;
+}
+
+/* Walnut desk background */
+.walnut-desk {
+  background-color: #1b1815;
+  background-image:
+    radial-gradient(ellipse 90% 60% at 50% 28%, rgba(68, 56, 44, 0.42) 0%, rgba(27, 24, 21, 0) 75%),
+    repeating-linear-gradient(
+      92deg,
+      rgba(255, 244, 224, 0.012) 0px,
+      rgba(255, 244, 224, 0.012) 2px,
+      transparent 2px,
+      transparent 14px
+    );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

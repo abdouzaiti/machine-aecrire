@@ -1,0 +1,6 @@
+{
+  "name": "Precisa 1954 — Mechanical Typewriter",
+  "description": "Authentic 1950s mechanical typewriter simulator with real Hermes Precisa 305 CC0 recordings, physical carriage and typebar mechanics, Courier Prime typography, and bicolour ink ribbon.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
