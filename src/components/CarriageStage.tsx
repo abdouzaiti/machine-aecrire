@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { TOTAL_BASKET_BARS } from '../engine/keyboardLayout';
 import { TYPEWRITER_FONTS } from '../engine/timingConfig';
 import type { TypewriterSnapshot } from '../engine/typewriterEngine';
 import { typewriterEngine } from '../engine/typewriterEngine';
+
+const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
 interface CarriageStageProps {
   snapshot: TypewriterSnapshot;
@@ -73,10 +75,10 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({
   const paperWidthPx = printableWidthPx + PAPER_PAD_X * 2;
   const totalPaperLinesPx = config.totalHalfLines * halfLinePx;
   const paperHeightPx = PAPER_TOP_PAD + totalPaperLinesPx + PAPER_BOTTOM_PAD;
+  const rightEdgePx = PAPER_PAD_X + (config.rightMargin + 1) * fontMetric.charWidthPx;
 
-  // Center of printable char cell (col) stays locked to stage X=50% (the fixed V-guide strike point)
-  const carriageOffsetFromCenter = -(PAPER_PAD_X + (col + 0.5) * fontMetric.charWidthPx);
-  const paperShiftY = -(PAPER_TOP_PAD + rowHalfLine * halfLinePx);
+  const activeRtlRunRef = useRef<HTMLSpanElement | null>(null);
+  const [activeRtlWidthPx, setActiveRtlWidthPx] = useState(0);
 
   // Group impressions by rowHalfLine for clean rendering without iterating empty cells
   const rowsWithImpressions = useMemo(() => {
@@ -97,6 +99,31 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({
     });
     return grouped;
   }, [impressions]);
+
+  const activeRowCells = rowsWithImpressions.get(rowHalfLine);
+  const isCurrentRowRtl = useMemo(() => {
+    if (activeRowCells && activeRowCells.length > 0) {
+      return activeRowCells.some((cell) =>
+        cell.list.some((imp) => imp.dir === 'rtl' || ARABIC_CHAR_RE.test(imp.char))
+      );
+    }
+    return config.writingDirection === 'rtl';
+  }, [activeRowCells, config.writingDirection]);
+
+  useLayoutEffect(() => {
+    if (!isCurrentRowRtl) {
+      setActiveRtlWidthPx(0);
+      return;
+    }
+    const el = activeRtlRunRef.current;
+    setActiveRtlWidthPx(el ? el.getBoundingClientRect().width : 0);
+  }, [isCurrentRowRtl, impressions, rowHalfLine, col, config.fontId, config.writingDirection]);
+
+  // Center of active strike point stays locked to stage X=50% (the fixed V-guide strike point)
+  const carriageOffsetFromCenter = isCurrentRowRtl
+    ? -(rightEdgePx - activeRtlWidthPx)
+    : -(PAPER_PAD_X + (col + 0.5) * fontMetric.charWidthPx);
+  const paperShiftY = -(PAPER_TOP_PAD + rowHalfLine * halfLinePx);
 
   const basketAngles = useMemo(() => {
     return Array.from({ length: TOTAL_BASKET_BARS }, (_, i) => {
@@ -286,49 +313,159 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({
               style={{ left: PAPER_PAD_X + config.rightMargin * fontMetric.charWidthPx }}
             />
 
-            {/* Printed Character Impressions (supports real multi-pass overstrike) */}
-            {Array.from(rowsWithImpressions.entries()).map(([rHalf, cells]) => (
-              <div
-                key={rHalf}
-                className="absolute left-0 right-0"
-                style={{
-                  top: PAPER_TOP_PAD + rHalf * halfLinePx,
-                  height: fontMetric.lineHeightPx,
-                  lineHeight: `${fontMetric.lineHeightPx}px`,
-                }}
-              >
-                {cells.map(({ col: cIdx, list }) => (
-                  <span
-                    key={`${rHalf}:${cIdx}`}
-                    className="absolute top-0 inline-block text-center"
+            {/* Printed Character Impressions (connected RTL shaping for Arabic poetry, fixed-pitch cell overstrike for LTR) */}
+            {Array.from(rowsWithImpressions.entries()).map(([rHalf, cells]) => {
+              const isRtlRow = cells.some((cell) =>
+                cell.list.some((imp) => imp.dir === 'rtl' || ARABIC_CHAR_RE.test(imp.char))
+              );
+
+              if (isRtlRow) {
+                const cellMap = new Map(cells.map((c) => [c.col, c.list[c.list.length - 1]]));
+                const maxRowCol = Math.max(...cells.map((c) => c.col), config.rightMargin);
+                const minCellCol = Math.min(...cells.map((c) => c.col));
+                const endCol =
+                  rHalf === rowHalfLine && config.writingDirection === 'rtl'
+                    ? Math.min(minCellCol, col + 1)
+                    : minCellCol;
+
+                const runs: Array<{
+                  text: string;
+                  color: 'black' | 'red';
+                  opacity: number;
+                  spread: number;
+                }> = [];
+
+                for (let c = maxRowCol; c >= endCol; c -= 1) {
+                  const imp = cellMap.get(c);
+                  const ch = imp ? imp.char : ' ';
+                  const color = imp ? imp.color : runs[runs.length - 1]?.color ?? config.ribbonColor;
+                  const opacity = imp ? imp.inkOpacity : 0.92 * config.ribbonFreshness;
+                  const spread = imp ? imp.inkSpreadPx : 0.16;
+
+                  const prevRun = runs[runs.length - 1];
+                  if (prevRun && prevRun.color === color) {
+                    prevRun.text += ch;
+                  } else {
+                    runs.push({ text: ch, color, opacity, spread });
+                  }
+                }
+
+                const arabicCssFamily =
+                  config.fontId === 'amiri' || config.fontId === 'ruqaa'
+                    ? fontMetric.cssFamily
+                    : TYPEWRITER_FONTS.amiri.cssFamily;
+                const arabicFontSize =
+                  config.fontId === 'amiri' || config.fontId === 'ruqaa'
+                    ? fontMetric.fontSizePx
+                    : 21;
+                const arabicLineHeight = Math.max(fontMetric.lineHeightPx, 30);
+
+                return (
+                  <div
+                    key={rHalf}
+                    dir="rtl"
+                    className="arabic-poetry-run pointer-events-none absolute text-right"
                     style={{
-                      left: PAPER_PAD_X + cIdx * fontMetric.charWidthPx,
-                      width: fontMetric.charWidthPx,
-                      height: fontMetric.lineHeightPx,
+                      top: PAPER_TOP_PAD + rHalf * halfLinePx,
+                      right: paperWidthPx - rightEdgePx,
+                      height: arabicLineHeight,
+                      lineHeight: `${arabicLineHeight}px`,
+                      fontFamily: arabicCssFamily,
+                      fontSize: arabicFontSize,
+                      whiteSpace: 'pre',
                     }}
                   >
-                    {list.map((imp) => {
-                      const inkColor = imp.color === 'red' ? '#a61c1c' : '#1b1917';
-                      return (
-                        <span
-                          key={imp.id}
-                          className="absolute inset-0 inline-block leading-none"
-                          style={{
-                            color: inkColor,
-                            opacity: imp.inkOpacity,
-                            lineHeight: `${fontMetric.lineHeightPx}px`,
-                            transform: `translate(${imp.offsetX}px, ${imp.offsetY}px) rotate(${imp.rotationDeg}deg)`,
-                            textShadow: `0 0 ${imp.inkSpreadPx}px ${inkColor}`,
-                          }}
-                        >
-                          {imp.char}
-                        </span>
-                      );
-                    })}
-                  </span>
-                ))}
+                    <span ref={rHalf === rowHalfLine ? activeRtlRunRef : undefined}>
+                      {runs.map((run, idx) => {
+                        const inkColor = run.color === 'red' ? '#a61c1c' : '#1b1917';
+                        return (
+                          <span
+                            key={idx}
+                            style={{
+                              color: inkColor,
+                              opacity: run.opacity,
+                              textShadow: `0 0 ${run.spread}px ${inkColor}`,
+                            }}
+                          >
+                            {run.text}
+                          </span>
+                        );
+                      })}
+                    </span>
+                  </div>
+                );
+              }
+
+              return (
+                <div
+                  key={rHalf}
+                  className="absolute left-0 right-0"
+                  style={{
+                    top: PAPER_TOP_PAD + rHalf * halfLinePx,
+                    height: fontMetric.lineHeightPx,
+                    lineHeight: `${fontMetric.lineHeightPx}px`,
+                  }}
+                >
+                  {cells.map(({ col: cIdx, list }) => (
+                    <span
+                      key={`${rHalf}:${cIdx}`}
+                      className="absolute top-0 inline-block text-center"
+                      style={{
+                        left: PAPER_PAD_X + cIdx * fontMetric.charWidthPx,
+                        width: fontMetric.charWidthPx,
+                        height: fontMetric.lineHeightPx,
+                      }}
+                    >
+                      {list.map((imp) => {
+                        const inkColor = imp.color === 'red' ? '#a61c1c' : '#1b1917';
+                        return (
+                          <span
+                            key={imp.id}
+                            className="absolute inset-0 inline-block leading-none"
+                            style={{
+                              color: inkColor,
+                              opacity: imp.inkOpacity,
+                              lineHeight: `${fontMetric.lineHeightPx}px`,
+                              transform: `translate(${imp.offsetX}px, ${imp.offsetY}px) rotate(${imp.rotationDeg}deg)`,
+                              textShadow: `0 0 ${imp.inkSpreadPx}px ${inkColor}`,
+                            }}
+                          >
+                            {imp.char}
+                          </span>
+                        );
+                      })}
+                    </span>
+                  ))}
+                </div>
+              );
+            })}
+
+            {/* Measure leading spaces when active RTL row has no printed glyphs yet */}
+            {isCurrentRowRtl && !activeRowCells && col < config.rightMargin && (
+              <div
+                dir="rtl"
+                className="arabic-poetry-run pointer-events-none absolute text-right"
+                style={{
+                  top: PAPER_TOP_PAD + rowHalfLine * halfLinePx,
+                  right: paperWidthPx - rightEdgePx,
+                  height: Math.max(fontMetric.lineHeightPx, 30),
+                  lineHeight: `${Math.max(fontMetric.lineHeightPx, 30)}px`,
+                  fontFamily:
+                    config.fontId === 'amiri' || config.fontId === 'ruqaa'
+                      ? fontMetric.cssFamily
+                      : TYPEWRITER_FONTS.amiri.cssFamily,
+                  fontSize:
+                    config.fontId === 'amiri' || config.fontId === 'ruqaa'
+                      ? fontMetric.fontSizePx
+                      : 21,
+                  whiteSpace: 'pre',
+                }}
+              >
+                <span ref={activeRtlRunRef}>
+                  {' '.repeat(Math.max(0, config.rightMargin - col))}
+                </span>
               </div>
-            ))}
+            )}
           </div>
         </div>
 
@@ -530,7 +667,10 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({
       </div>
 
       {/* Margin Stop Warning Indicator (top-left so it never overlaps nameplate on phones) */}
-      {(marginLockedHit || col >= config.rightMargin - config.bellWarningOffset) && (
+      {(marginLockedHit ||
+        (config.writingDirection === 'rtl'
+          ? col <= config.leftMargin + config.bellWarningOffset
+          : col >= config.rightMargin - config.bellWarningOffset)) && (
         <div
           className="pointer-events-none absolute left-4 top-3 z-30 flex items-center gap-1.5 text-xs font-medium sm:left-6 sm:top-4"
           aria-live="polite"
@@ -540,7 +680,11 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({
           ) : marginReleased ? (
             <span className="text-[#fcd34d]">Margin Released</span>
           ) : (
-            <span className="text-[#d6b36a]">Approaching Right Margin</span>
+            <span className="text-[#d6b36a]">
+              {config.writingDirection === 'rtl'
+                ? 'Approaching Left Margin'
+                : 'Approaching Right Margin'}
+            </span>
           )}
         </div>
       )}

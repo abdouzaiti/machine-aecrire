@@ -719,7 +719,8 @@ export default function App() {
       {/* Print-only Full Cotton Paper Sheet */}
       <section className="hidden bg-white p-12 text-black print:block">
         <pre
-          className="whitespace-pre-wrap text-sm leading-relaxed"
+          dir="auto"
+          className="arabic-poetry-run whitespace-pre-wrap text-sm leading-relaxed"
           style={{ fontFamily: activeFont.cssFamily }}
         >
           {typewriterEngine.getPlainText()}

@@ -78,6 +78,32 @@ export const MechanicsDrawer: React.FC<MechanicsDrawerProps> = ({
                 );
               })}
             </div>
+
+            <div className="pt-2">
+              <div className="mb-1.5 text-xs text-[#c8c2b6]">Carriage Direction</div>
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-[#161412] p-1">
+                {(
+                  [
+                    { id: 'ltr', label: 'Left to Right (Latin)' },
+                    { id: 'rtl', label: 'Right to Left (عربي)' },
+                  ] as const
+                ).map((dirOpt) => {
+                  const active = config.writingDirection === dirOpt.id;
+                  return (
+                    <button
+                      key={dirOpt.id}
+                      type="button"
+                      onClick={() => typewriterEngine.setWritingDirection(dirOpt.id)}
+                      className={`rounded-md px-2 py-1.5 text-xs font-medium transition-colors ${
+                        active ? 'bg-[#e7e2d8] text-[#181715]' : 'text-[#a8a296] hover:text-white'
+                      }`}
+                    >
+                      {dirOpt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </section>
 
           {/* Timing Presets */}

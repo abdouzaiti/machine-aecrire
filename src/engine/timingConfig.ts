@@ -1,7 +1,8 @@
 export type TimingPresetId = 'crisp' | 'newsroom' | 'heavy' | 'custom';
-export type TypewriterFontId = 'prime' | 'courier' | 'cutive' | 'elite';
+export type TypewriterFontId = 'prime' | 'amiri' | 'ruqaa' | 'courier' | 'cutive' | 'elite';
 export type RibbonColor = 'black' | 'red';
 export type LineSpacingOption = 1 | 1.5 | 2;
+export type WritingDirection = 'ltr' | 'rtl';
 
 export interface MechanicalTimingConfig {
   presetId: TimingPresetId;
@@ -27,6 +28,7 @@ export interface MachineConfig {
   marginStopLock: boolean;      // Lock keys at rightMargin until CR or M.REL
   returnBellEnabled: boolean;   // Secondary bell chime when return lever lands
   tabInterval: number;
+  writingDirection: WritingDirection;
   timing: MechanicalTimingConfig;
 }
 
@@ -75,16 +77,34 @@ export const TYPEWRITER_FONTS: Record<TypewriterFontId, TypewriterFontOption> = 
     id: 'prime',
     label: 'Courier Prime',
     pitchLabel: '10-Pitch Pica',
-    cssFamily: '"Courier Prime", "Courier New", Courier, monospace',
+    cssFamily: '"Courier Prime", "Amiri", "Courier New", Courier, monospace',
     fontSizePx: 17,
     charWidthPx: 10.2,
     lineHeightPx: 26,
+  },
+  amiri: {
+    id: 'amiri',
+    label: 'Amiri Poetry',
+    pitchLabel: 'Arabic Diwan Naskh',
+    cssFamily: '"Amiri", "Noto Naskh Arabic", serif',
+    fontSizePx: 22,
+    charWidthPx: 10.2,
+    lineHeightPx: 34,
+  },
+  ruqaa: {
+    id: 'ruqaa',
+    label: 'Aref Ruqaa',
+    pitchLabel: 'Arabic Calligraphic',
+    cssFamily: '"Aref Ruqaa", "Amiri", serif',
+    fontSizePx: 21,
+    charWidthPx: 10.2,
+    lineHeightPx: 34,
   },
   courier: {
     id: 'courier',
     label: 'Classic Courier',
     pitchLabel: '12-Pitch Elite',
-    cssFamily: '"Courier New", Courier, monospace',
+    cssFamily: '"Courier New", "Amiri", Courier, monospace',
     fontSizePx: 15.5,
     charWidthPx: 9.3,
     lineHeightPx: 24,
@@ -93,7 +113,7 @@ export const TYPEWRITER_FONTS: Record<TypewriterFontId, TypewriterFontOption> = 
     id: 'cutive',
     label: 'Cutive Mono',
     pitchLabel: '10-Pitch Correspondence',
-    cssFamily: '"Cutive Mono", "Courier Prime", monospace',
+    cssFamily: '"Cutive Mono", "Amiri", "Courier Prime", monospace',
     fontSizePx: 17,
     charWidthPx: 10.2,
     lineHeightPx: 26,
@@ -102,7 +122,7 @@ export const TYPEWRITER_FONTS: Record<TypewriterFontId, TypewriterFontOption> = 
     id: 'elite',
     label: 'Special Elite',
     pitchLabel: 'Worn Ribbon Pica',
-    cssFamily: '"Special Elite", "Courier Prime", monospace',
+    cssFamily: '"Special Elite", "Amiri", "Courier Prime", monospace',
     fontSizePx: 16.5,
     charWidthPx: 10.2,
     lineHeightPx: 26,
@@ -123,5 +143,6 @@ export const DEFAULT_MACHINE_CONFIG: MachineConfig = {
   marginStopLock: true,
   returnBellEnabled: true,
   tabInterval: 5,
+  writingDirection: 'ltr',
   timing: { ...TIMING_PRESETS.crisp },
 };

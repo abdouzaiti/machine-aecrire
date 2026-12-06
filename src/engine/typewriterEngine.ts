@@ -8,7 +8,12 @@ import {
   type TimingPresetId,
   type TypewriterFontId,
   type LineSpacingOption,
+  type WritingDirection,
 } from './timingConfig';
+
+const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const ARABIC_COMBINING_RE =
+  /[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06DC\u06DF-\u06E4\u06E7\u06E8\u06EA-\u06ED]/;
 
 export interface CellImpression {
   id: string;
@@ -19,6 +24,7 @@ export interface CellImpression {
   offsetY: number;
   rotationDeg: number;
   inkSpreadPx: number;
+  dir?: WritingDirection;
 }
 
 export interface ActiveTypebarState {
@@ -153,6 +159,7 @@ export class TypewriterEngine {
             lineSpacing: this.config.lineSpacing,
             leftMargin: this.config.leftMargin,
             rightMargin: this.config.rightMargin,
+            writingDirection: this.config.writingDirection,
           },
         })
       );
@@ -181,18 +188,38 @@ export class TypewriterEngine {
         if (typeof parsed.config.rightMargin === 'number') {
           this.config.rightMargin = parsed.config.rightMargin;
         }
+        if (parsed.config.writingDirection === 'rtl' || parsed.config.writingDirection === 'ltr') {
+          this.config.writingDirection = parsed.config.writingDirection;
+        }
       }
     } catch {
       // Ignore corrupt saved state
     }
   }
 
+  private rowHasImpressions(rHalf: number): boolean {
+    const prefix = `${rHalf}:`;
+    for (const key of this.impressions.keys()) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
   private effectiveCol(): number {
-    return this.col + this.pendingAdvances;
+    return this.config.writingDirection === 'rtl'
+      ? this.col - this.pendingAdvances
+      : this.col + this.pendingAdvances;
   }
 
   private canAdvanceCol(): boolean {
     const effCol = this.effectiveCol();
+    if (this.config.writingDirection === 'rtl') {
+      if (effCol <= 0) return false;
+      if (this.config.marginStopLock && !this.marginReleased && effCol <= this.config.leftMargin) {
+        return false;
+      }
+      return true;
+    }
     if (effCol >= this.config.totalColumns - 1) return false;
     if (this.config.marginStopLock && !this.marginReleased && effCol >= this.config.rightMargin) {
       return false;
@@ -211,6 +238,15 @@ export class TypewriterEngine {
   }
 
   private checkMarginBell() {
+    if (this.config.writingDirection === 'rtl') {
+      const bellCol = this.config.leftMargin + this.config.bellWarningOffset;
+      if (!this.bellRungThisLine && this.col <= bellCol && this.col > this.config.leftMargin) {
+        this.bellRungThisLine = true;
+        this.bellRingNonce += 1;
+        audioAssetManager.play('marginBell');
+      }
+      return;
+    }
     const bellCol = this.config.rightMargin - this.config.bellWarningOffset;
     if (!this.bellRungThisLine && this.col >= bellCol && this.col < this.config.rightMargin) {
       this.bellRungThisLine = true;
@@ -219,7 +255,7 @@ export class TypewriterEngine {
     }
   }
 
-  private createImpression(char: string): CellImpression {
+  private createImpression(char: string, dir: WritingDirection): CellImpression {
     const imp = this.config.imperfectionLevel;
     const baseInk = this.config.ribbonFreshness;
     // Slight deterministic/organic variance per strike (subtle and crisp)
@@ -242,6 +278,7 @@ export class TypewriterEngine {
       offsetY,
       rotationDeg,
       inkSpreadPx,
+      dir,
     };
   }
 
@@ -251,6 +288,78 @@ export class TypewriterEngine {
 
     if (code) {
       this.pressedCodes.add(code);
+    }
+
+    const isArabic = ARABIC_CHAR_RE.test(rawChar);
+    const isCombining = ARABIC_COMBINING_RE.test(rawChar);
+
+    if (isArabic && this.config.writingDirection !== 'rtl') {
+      const nextFontId =
+        this.config.fontId === 'prime' && this.impressions.size === 0
+          ? 'amiri'
+          : this.config.fontId;
+      this.config = { ...this.config, writingDirection: 'rtl', fontId: nextFontId };
+      if (!this.rowHasImpressions(this.rowHalfLine)) {
+        this.col = this.config.rightMargin;
+        this.pendingAdvances = 0;
+      }
+    }
+
+    const activeDir = isArabic ? 'rtl' : this.config.writingDirection;
+
+    // Attach Arabic combining marks (tashkeel/harakat) directly onto the preceding character cell
+    if (isCombining) {
+      const prevCol =
+        activeDir === 'rtl'
+          ? Math.min(this.config.rightMargin, this.effectiveCol() + 1)
+          : Math.max(this.config.leftMargin, this.effectiveCol() - 1);
+      const prevKey = `${this.rowHalfLine}:${prevCol}`;
+      const existing = this.impressions.get(prevKey);
+      if (existing && existing.length > 0) {
+        const { typebarTravelMs, typebarReturnMs } = this.config.timing;
+        const basketSlot = resolveBasketSlotForChar(rawChar);
+        this.activeTypebar = {
+          char: rawChar,
+          basketSlot,
+          color: this.config.ribbonColor,
+          phase: 'rising',
+          startedAt: performance.now(),
+        };
+        this.ribbonLift = true;
+        this.emit();
+
+        this.schedule(() => {
+          if (this.activeTypebar) {
+            this.activeTypebar = { ...this.activeTypebar, phase: 'impact' };
+          }
+          audioAssetManager.play('keyStrike');
+          const currentList = this.impressions.get(prevKey);
+          if (currentList && currentList.length > 0) {
+            const updatedList = [...currentList];
+            const last = updatedList[updatedList.length - 1];
+            updatedList[updatedList.length - 1] = { ...last, char: last.char + rawChar };
+            const nextImpressions = new Map(this.impressions);
+            nextImpressions.set(prevKey, updatedList);
+            this.impressions = nextImpressions;
+            this.totalKeystrokes += 1;
+            this.saveManuscript();
+          }
+          this.emit();
+
+          this.schedule(() => {
+            if (this.activeTypebar && this.activeTypebar.phase === 'impact') {
+              this.activeTypebar = { ...this.activeTypebar, phase: 'returning' };
+            }
+            this.ribbonLift = false;
+            this.emit();
+            this.schedule(() => {
+              this.activeTypebar = null;
+              this.emit();
+            }, Math.max(18, Math.round(typebarReturnMs * 0.55)));
+          }, Math.max(16, Math.round(typebarReturnMs * 0.45)));
+        }, typebarTravelMs);
+        return;
+      }
     }
 
     if (!this.canAdvanceCol()) {
@@ -288,12 +397,16 @@ export class TypewriterEngine {
       const key = `${targetRow}:${targetCol}`;
       const existing = this.impressions.get(key) ?? [];
       const nextImpressions = new Map(this.impressions);
-      nextImpressions.set(key, [...existing, this.createImpression(char)]);
+      nextImpressions.set(key, [...existing, this.createImpression(char, activeDir)]);
       this.impressions = nextImpressions;
       this.totalKeystrokes += 1;
 
-      // Escapement releases carriage by 1 column
-      if (this.col < this.config.totalColumns - 1) {
+      // Escapement releases carriage by 1 column (leftward in RTL, rightward in LTR)
+      if (this.config.writingDirection === 'rtl') {
+        if (this.col > 0) {
+          this.col -= 1;
+        }
+      } else if (this.col < this.config.totalColumns - 1) {
         this.col += 1;
       }
       this.checkMarginBell();
@@ -327,7 +440,11 @@ export class TypewriterEngine {
     }
 
     audioAssetManager.play('spacebarStrike');
-    this.col = Math.min(this.config.totalColumns - 1, this.col + 1);
+    if (this.config.writingDirection === 'rtl') {
+      this.col = Math.max(0, this.col - 1);
+    } else {
+      this.col = Math.min(this.config.totalColumns - 1, this.col + 1);
+    }
     this.checkMarginBell();
     this.totalKeystrokes += 1;
     this.saveManuscript();
@@ -338,6 +455,23 @@ export class TypewriterEngine {
     void audioAssetManager.ensureReady();
     if (this.isReturning) return;
     this.pressedCodes.add(code);
+
+    if (this.config.writingDirection === 'rtl') {
+      const maxCol = this.marginReleased ? this.config.totalColumns - 1 : this.config.rightMargin;
+      if (this.col < maxCol) {
+        this.col += 1;
+        const key = `${this.rowHalfLine}:${this.col}`;
+        if (this.impressions.has(key)) {
+          const next = new Map(this.impressions);
+          next.delete(key);
+          this.impressions = next;
+        }
+        audioAssetManager.play('keyRelease', { gainScale: 0.78, playbackRateScale: 0.9 });
+        this.saveManuscript();
+        this.emit();
+      }
+      return;
+    }
 
     const minCol = this.marginReleased ? 0 : this.config.leftMargin;
     if (this.col > minCol) {
@@ -359,6 +493,20 @@ export class TypewriterEngine {
     this.pressedCodes.add(code);
 
     const interval = Math.max(2, this.config.tabInterval);
+    if (this.config.writingDirection === 'rtl') {
+      const prevStop = Math.ceil(this.col / interval - 1) * interval;
+      const limit = this.marginReleased ? 0 : this.config.leftMargin;
+      const targetCol = Math.max(limit, prevStop);
+      if (targetCol < this.col) {
+        audioAssetManager.play('spacebarStrike', { gainScale: 0.9, playbackRateScale: 0.92 });
+        this.col = targetCol;
+        this.checkMarginBell();
+        this.saveManuscript();
+        this.emit();
+      }
+      return;
+    }
+
     const nextStop = Math.floor(this.col / interval + 1) * interval;
     const limit = this.marginReleased
       ? this.config.totalColumns - 1
@@ -379,7 +527,9 @@ export class TypewriterEngine {
     if (this.isReturning) return;
     if (code) this.pressedCodes.add(code);
 
-    const travelCols = Math.max(0, this.col - this.config.leftMargin);
+    const returnTargetCol =
+      this.config.writingDirection === 'rtl' ? this.config.rightMargin : this.config.leftMargin;
+    const travelCols = Math.abs(this.col - returnTargetCol);
     const { carriageReturnBaseMs, carriageReturnMsPerCol, platenAdvanceMs } = this.config.timing;
     const duration = Math.round(
       Math.max(160, Math.min(540, carriageReturnBaseMs + travelCols * carriageReturnMsPerCol))
@@ -398,11 +548,11 @@ export class TypewriterEngine {
     );
     this.platenAngleDeg += advanceHalfLines * 18;
 
-    // 2. Carriage slides smoothly left -> right back to leftMargin
+    // 2. Carriage slides smoothly back to margin stop
     if (travelCols > 2) {
       audioAssetManager.play('carriageReturn', { roleTag: 'travel', gainScale: 0.85 });
     }
-    this.col = this.config.leftMargin;
+    this.col = returnTargetCol;
     this.pendingAdvances = 0;
     this.bellRungThisLine = false;
     this.marginReleased = false;
@@ -415,7 +565,7 @@ export class TypewriterEngine {
       this.emit();
     }, Math.min(180, Math.round(platenAdvanceMs * 0.9)));
 
-    // 3. Carriage hits left margin stop catch + optional secondary return bell
+    // 3. Carriage hits margin stop catch + optional secondary return bell
     this.schedule(() => {
       audioAssetManager.play('carriageReturn', { roleTag: 'snap', gainScale: 0.65 });
       if (this.config.returnBellEnabled && travelCols > 8) {
@@ -500,7 +650,24 @@ export class TypewriterEngine {
   }
 
   setFont(fontId: TypewriterFontId) {
-    this.config = { ...this.config, fontId };
+    const isArabicFont = fontId === 'amiri' || fontId === 'ruqaa';
+    const nextDir: WritingDirection = isArabicFont ? 'rtl' : this.config.writingDirection;
+    this.config = { ...this.config, fontId, writingDirection: nextDir };
+    if (isArabicFont && !this.rowHasImpressions(this.rowHalfLine)) {
+      this.col = this.config.rightMargin;
+      this.pendingAdvances = 0;
+    }
+    this.saveManuscript();
+    this.emit();
+  }
+
+  setWritingDirection(dir: WritingDirection) {
+    if (this.config.writingDirection === dir) return;
+    this.config = { ...this.config, writingDirection: dir };
+    if (!this.rowHasImpressions(this.rowHalfLine)) {
+      this.col = dir === 'rtl' ? this.config.rightMargin : this.config.leftMargin;
+      this.pendingAdvances = 0;
+    }
     this.saveManuscript();
     this.emit();
   }
@@ -549,7 +716,8 @@ export class TypewriterEngine {
     audioAssetManager.play('paperFeed', { roleTag: 'sheet' });
     this.impressions = new Map();
     this.rowHalfLine = 0;
-    this.col = this.config.leftMargin;
+    this.col =
+      this.config.writingDirection === 'rtl' ? this.config.rightMargin : this.config.leftMargin;
     this.pendingAdvances = 0;
     this.platenAngleDeg += 180;
     this.bellRungThisLine = false;
@@ -580,6 +748,21 @@ export class TypewriterEngine {
   startAutoType(text: string) {
     void audioAssetManager.ensureReady();
     this.stopAutoType();
+
+    const isArabicText = ARABIC_CHAR_RE.test(text);
+    const targetDir: WritingDirection = isArabicText ? 'rtl' : 'ltr';
+    if (this.config.writingDirection !== targetDir) {
+      this.config = {
+        ...this.config,
+        writingDirection: targetDir,
+        fontId: isArabicText ? 'amiri' : this.config.fontId,
+      };
+      if (!this.rowHasImpressions(this.rowHalfLine)) {
+        this.col = targetDir === 'rtl' ? this.config.rightMargin : this.config.leftMargin;
+        this.pendingAdvances = 0;
+      }
+    }
+
     this.autoTyping = true;
     this.emit();
 
@@ -600,7 +783,7 @@ export class TypewriterEngine {
       }
 
       const ch = chars[idx];
-      // Natural mechanical word-wrap check near right margin (like a real typist hearing the bell)
+      // Natural mechanical word-wrap check near margin (like a real typist hearing the bell)
       if (ch === '\n') {
         idx += 1;
         this.carriageReturn();
@@ -608,8 +791,10 @@ export class TypewriterEngine {
         return;
       }
 
+      const isRtl = this.config.writingDirection === 'rtl';
+
       if (ch === ' ') {
-        // Look ahead to next space; if next word crosses rightMargin, throw carriage return on bell!
+        // Look ahead to next space; if next word crosses margin, throw carriage return on bell!
         const nextSpace = chars.indexOf(' ', idx + 1);
         const nextNl = chars.indexOf('\n', idx + 1);
         const endWord =
@@ -621,7 +806,10 @@ export class TypewriterEngine {
               ? nextSpace
               : Math.min(nextSpace, nextNl);
         const wordLen = endWord - (idx + 1);
-        if (this.col + 1 + wordLen > this.config.rightMargin) {
+        const crossesMargin = isRtl
+          ? this.col - 1 - wordLen < this.config.leftMargin
+          : this.col + 1 + wordLen > this.config.rightMargin;
+        if (crossesMargin) {
           idx += 1; // consume the wrapping space
           this.carriageReturn();
           this.autoTypeTimer = window.setTimeout(step, this.returnDurationMs + 120);
@@ -630,7 +818,10 @@ export class TypewriterEngine {
         this.space();
         this.schedule(() => this.releaseKey('Space'), 75);
       } else {
-        if (this.col >= this.config.rightMargin) {
+        const atMarginStop = isRtl
+          ? this.col <= this.config.leftMargin
+          : this.col >= this.config.rightMargin;
+        if (atMarginStop && !ARABIC_COMBINING_RE.test(ch)) {
           this.carriageReturn();
           this.autoTypeTimer = window.setTimeout(step, this.returnDurationMs + 120);
           return;
@@ -642,7 +833,7 @@ export class TypewriterEngine {
 
       idx += 1;
       // Realistic human mechanical cadence (95–175ms per stroke, longer on punctuation)
-      const isPunct = ['.', ',', ';', ':', '!', '?'].includes(ch);
+      const isPunct = ['.', ',', ';', ':', '!', '?', '،', '؛', '؟'].includes(ch);
       const delay = isPunct
         ? 190 + Math.random() * 90
         : ch === ' '
@@ -665,20 +856,45 @@ export class TypewriterEngine {
     const lines: string[] = [];
     for (let r = 0; r <= maxRow; r += 1) {
       let rowHasChars = false;
-      let line = '';
-      let lastNonSpace = -1;
+      let isRtlRow = false;
+      let minRowCol = this.config.totalColumns;
+      let maxRowCol = 0;
+
       for (let c = 0; c < this.config.totalColumns; c += 1) {
         const imps = this.impressions.get(`${r}:${c}`);
         if (imps && imps.length > 0) {
           rowHasChars = true;
-          line += imps[imps.length - 1].char;
-          lastNonSpace = c;
-        } else {
-          line += ' ';
+          if (c < minRowCol) minRowCol = c;
+          if (c > maxRowCol) maxRowCol = c;
+          if (imps.some((imp) => imp.dir === 'rtl' || ARABIC_CHAR_RE.test(imp.char))) {
+            isRtlRow = true;
+          }
         }
       }
-      if (rowHasChars || r % 2 === 0) {
-        lines.push(lastNonSpace >= 0 ? line.slice(0, lastNonSpace + 1) : '');
+
+      if (isRtlRow) {
+        const startCol = Math.max(this.config.rightMargin, maxRowCol);
+        let line = '';
+        for (let c = startCol; c >= minRowCol; c -= 1) {
+          const imps = this.impressions.get(`${r}:${c}`);
+          line += imps && imps.length > 0 ? imps[imps.length - 1].char : ' ';
+        }
+        lines.push(line.trim());
+      } else {
+        let line = '';
+        let lastNonSpace = -1;
+        for (let c = 0; c < this.config.totalColumns; c += 1) {
+          const imps = this.impressions.get(`${r}:${c}`);
+          if (imps && imps.length > 0) {
+            line += imps[imps.length - 1].char;
+            lastNonSpace = c;
+          } else {
+            line += ' ';
+          }
+        }
+        if (rowHasChars || r % 2 === 0) {
+          lines.push(lastNonSpace >= 0 ? line.slice(0, lastNonSpace + 1) : '');
+        }
       }
     }
     while (lines.length > 0 && lines[lines.length - 1] === '') {

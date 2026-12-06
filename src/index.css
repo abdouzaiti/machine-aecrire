@@ -7,6 +7,8 @@
   --font-typewriter-courier: "Courier New", Courier, monospace;
   --font-typewriter-cutive: "Cutive Mono", "Courier Prime", monospace;
   --font-typewriter-elite: "Special Elite", "Courier Prime", monospace;
+  --font-arabic-poetry: "Amiri", "Noto Naskh Arabic", serif;
+  --font-arabic-ruqaa: "Aref Ruqaa", "Amiri", serif;
   --font-mono-ui: "IBM Plex Mono", monospace;
 }
 
@@ -26,6 +28,13 @@ body {
 .font-mono-ui {
   font-family: var(--font-mono-ui);
   font-variant-numeric: tabular-nums;
+}
+
+.arabic-poetry-run {
+  letter-spacing: 0 !important;
+  font-kerning: normal;
+  font-variant-ligatures: normal common-ligatures contextual;
+  font-feature-settings: "liga" 1, "clig" 1, "calt" 1, "kern" 1;
 }
 
 /* Subtle cotton-rag bond paper fiber texture */

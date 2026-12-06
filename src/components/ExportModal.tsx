@@ -13,6 +13,8 @@ interface ExportModalProps {
 const SAMPLE_TEST_PARAGRAPH =
   'November 14, 1954.\n\nThe brass escapement clicks cleanly along the rail while each steel typebar lifts the bicolour ribbon against cotton bond paper. When the margin bell chimes six spaces before the stop, the carriage lever returns the sheet to the left margin in one crisp sweep.';
 
+const ARABIC_CHAR_RE = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+
 export const ExportModal: React.FC<ExportModalProps> = ({ open, onClose, snapshot }) => {
   if (!open) return null;
 
@@ -65,28 +67,100 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, onClose, snapsho
       ctx.fillRect(gx, gy, 1.5, 1.5);
     }
 
-    ctx.font = `${fontMetric.fontSizePx}px ${fontMetric.cssFamily}`;
     ctx.textBaseline = 'middle';
-    ctx.textAlign = 'center';
 
+    const rowsMap = new Map<
+      number,
+      Array<{ col: number; list: NonNullable<ReturnType<typeof impressions.get>> }>
+    >();
     impressions.forEach((list, key) => {
       const [rStr, cStr] = key.split(':');
       const r = Number(rStr);
       const c = Number(cStr);
-      const cx = padX + (c + 0.5) * fontMetric.charWidthPx;
-      const cy = padTop + r * halfLinePx + fontMetric.lineHeightPx * 0.5;
+      const bucket = rowsMap.get(r);
+      if (bucket) bucket.push({ col: c, list });
+      else rowsMap.set(r, [{ col: c, list }]);
+    });
 
-      for (const imp of list) {
+    const rightEdgePx = padX + (config.rightMargin + 1) * fontMetric.charWidthPx;
+
+    rowsMap.forEach((cells, r) => {
+      const isRtlRow = cells.some((cell) =>
+        cell.list.some((imp) => imp.dir === 'rtl' || ARABIC_CHAR_RE.test(imp.char))
+      );
+
+      if (isRtlRow) {
+        const cellMap = new Map(cells.map((c) => [c.col, c.list[c.list.length - 1]]));
+        const maxRowCol = Math.max(...cells.map((c) => c.col), config.rightMargin);
+        const minRowCol = Math.min(...cells.map((c) => c.col));
+
+        const arabicCssFamily =
+          config.fontId === 'amiri' || config.fontId === 'ruqaa'
+            ? fontMetric.cssFamily
+            : TYPEWRITER_FONTS.amiri.cssFamily;
+        const arabicFontSize =
+          config.fontId === 'amiri' || config.fontId === 'ruqaa' ? fontMetric.fontSizePx : 21;
+
         ctx.save();
-        ctx.translate(cx + imp.offsetX, cy + imp.offsetY);
-        ctx.rotate((imp.rotationDeg * Math.PI) / 180);
-        const inkHex = imp.color === 'red' ? '#a61c1c' : '#1b1917';
-        ctx.globalAlpha = imp.inkOpacity;
-        ctx.fillStyle = inkHex;
-        ctx.shadowColor = inkHex;
-        ctx.shadowBlur = imp.inkSpreadPx * 1.4;
-        ctx.fillText(imp.char, 0, 0);
+        ctx.font = `${arabicFontSize}px ${arabicCssFamily}`;
+        ctx.direction = 'rtl';
+        ctx.textAlign = 'right';
+
+        const runs: Array<{
+          text: string;
+          color: 'black' | 'red';
+          opacity: number;
+          spread: number;
+        }> = [];
+        for (let c = maxRowCol; c >= minRowCol; c -= 1) {
+          const imp = cellMap.get(c);
+          const ch = imp ? imp.char : ' ';
+          const color = imp ? imp.color : runs[runs.length - 1]?.color ?? config.ribbonColor;
+          const opacity = imp ? imp.inkOpacity : 0.92 * config.ribbonFreshness;
+          const spread = imp ? imp.inkSpreadPx : 0.16;
+          const prevRun = runs[runs.length - 1];
+          if (prevRun && prevRun.color === color) {
+            prevRun.text += ch;
+          } else {
+            runs.push({ text: ch, color, opacity, spread });
+          }
+        }
+
+        const cy = padTop + r * halfLinePx + Math.max(fontMetric.lineHeightPx, 30) * 0.5;
+        let cursorX = rightEdgePx;
+        for (const run of runs) {
+          const inkHex = run.color === 'red' ? '#a61c1c' : '#1b1917';
+          ctx.globalAlpha = run.opacity;
+          ctx.fillStyle = inkHex;
+          ctx.shadowColor = inkHex;
+          ctx.shadowBlur = run.spread * 1.4;
+          ctx.fillText(run.text, cursorX, cy);
+          cursorX -= ctx.measureText(run.text).width;
+        }
         ctx.restore();
+        return;
+      }
+
+      ctx.font = `${fontMetric.fontSizePx}px ${fontMetric.cssFamily}`;
+      ctx.direction = 'ltr';
+      ctx.textAlign = 'center';
+
+      for (const { col: c, list } of cells) {
+        const cx = padX + (c + 0.5) * fontMetric.charWidthPx;
+        const cy = padTop + r * halfLinePx + fontMetric.lineHeightPx * 0.5;
+
+        for (const imp of list) {
+          ctx.save();
+          ctx.translate(cx + imp.offsetX, cy + imp.offsetY);
+          ctx.rotate((imp.rotationDeg * Math.PI) / 180);
+          const inkHex = imp.color === 'red' ? '#a61c1c' : '#1b1917';
+          ctx.globalAlpha = imp.inkOpacity;
+          ctx.fillStyle = inkHex;
+          ctx.shadowColor = inkHex;
+          ctx.shadowBlur = imp.inkSpreadPx * 1.4;
+          ctx.fillText(imp.char, 0, 0);
+          ctx.restore();
+        }
       }
     });
 
@@ -141,7 +215,8 @@ export const ExportModal: React.FC<ExportModalProps> = ({ open, onClose, snapsho
           <div className="cotton-paper min-h-[220px] max-h-[340px] overflow-y-auto rounded-lg border border-black/20 p-6 text-[#1b1917] shadow-inner">
             {plainText.trim().length > 0 ? (
               <pre
-                className="whitespace-pre-wrap break-words text-sm leading-relaxed"
+                dir="auto"
+                className="arabic-poetry-run whitespace-pre-wrap break-words text-sm leading-relaxed"
                 style={{ fontFamily: fontMetric.cssFamily }}
               >
                 {plainText}
