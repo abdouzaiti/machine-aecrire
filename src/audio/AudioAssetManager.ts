@@ -34,14 +34,17 @@ export class AudioAssetManager {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private buffers = new Map<string, AudioBuffer>();
+  private rawBuffers = new Map<string, ArrayBuffer>();
   private runtime = new Map<string, SlotRuntimeState>();
   private lastPlayedByCategory = new Map<SoundCategory, string>();
   private masterMuted = false;
-  private masterVolume = 0.9;
+  private masterVolume = 1.0;
   private categories: Record<SoundCategory, CategorySettings>;
   private listeners = new Set<() => void>();
   private snapshotCache: AudioManagerSnapshot | null = null;
+  private rawFetchPromise: Promise<void> | null = null;
   private preloadPromise: Promise<void> | null = null;
+  private hardwareUnlocked = false;
 
   constructor() {
     this.categories = {
@@ -60,6 +63,9 @@ export class AudioAssetManager {
     }
 
     this.restoreSettings();
+    if (typeof window !== 'undefined') {
+      void this.prefetchRawAssets();
+    }
   }
 
   private restoreSettings() {
@@ -120,14 +126,45 @@ export class AudioAssetManager {
     return this.snapshotCache;
   }
 
+  private configureAudioSession() {
+    if (typeof navigator === 'undefined') return;
+    try {
+      const nav = navigator as Navigator & { audioSession?: { type: string } };
+      if (nav.audioSession && nav.audioSession.type !== 'playback') {
+        nav.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignore on browsers without navigator.audioSession
+    }
+  }
+
+  private prefetchRawAssets(): Promise<void> {
+    if (this.rawFetchPromise) return this.rawFetchPromise;
+    this.rawFetchPromise = Promise.all(
+      DEFAULT_SOUND_SLOTS.map(async (slot) => {
+        if (this.rawBuffers.has(slot.id)) return;
+        try {
+          const res = await fetch(slot.defaultUrl);
+          if (!res.ok) return;
+          const buf = await res.arrayBuffer();
+          this.rawBuffers.set(slot.id, buf);
+        } catch {
+          // Will retry during decode if needed
+        }
+      })
+    ).then(() => undefined);
+    return this.rawFetchPromise;
+  }
+
   private ensureContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
+    this.configureAudioSession();
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+      this.ctx = new AudioCtx({ latencyHint: 'interactive' });
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.masterMuted ? 0 : this.masterVolume;
       this.masterGain.connect(this.ctx.destination);
@@ -136,6 +173,35 @@ export class AudioAssetManager {
       void this.ctx.resume().then(() => this.emit());
     }
     return this.ctx;
+  }
+
+  /**
+   * Must be called synchronously inside a user gesture on mobile browsers
+   * so Web Audio unlocks cleanly and decodes pre-fetched typewriter WAVs immediately.
+   */
+  unlockFromGesture(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume().then(() => {
+        this.emit();
+      });
+    }
+    if (!this.hardwareUnlocked) {
+      try {
+        const silent = ctx.createBuffer(1, 1, 22050);
+        const src = ctx.createBufferSource();
+        src.buffer = silent;
+        src.connect(ctx.destination);
+        src.start(0);
+        if (ctx.state === 'running') {
+          this.hardwareUnlocked = true;
+        }
+      } catch {
+        // Retry on next user gesture
+      }
+    }
+    void this.ensureReady();
   }
 
   async ensureReady(): Promise<void> {
@@ -148,6 +214,7 @@ export class AudioAssetManager {
   }
 
   private async preloadAll(ctx: AudioContext): Promise<void> {
+    await this.prefetchRawAssets();
     await Promise.all(
       DEFAULT_SOUND_SLOTS.map(async (slot) => {
         const current = this.runtime.get(slot.id);
@@ -167,16 +234,28 @@ export class AudioAssetManager {
   ): Promise<void> {
     this.runtime.set(slot.id, { slot, status: 'loading', customFileName });
     try {
-      const res = await fetch(url);
-      if (!res.ok) {
-        this.runtime.set(slot.id, {
-          slot,
-          status: 'missing',
-          errorMessage: `HTTP ${res.status}`,
-        });
-        return;
+      let buf: ArrayBuffer | null = null;
+      if (targetStatus === 'ready') {
+        const cached = this.rawBuffers.get(slot.id);
+        if (cached) {
+          buf = cached.slice(0);
+        }
       }
-      const buf = await res.arrayBuffer();
+      if (!buf) {
+        const res = await fetch(url);
+        if (!res.ok) {
+          this.runtime.set(slot.id, {
+            slot,
+            status: 'missing',
+            errorMessage: `HTTP ${res.status}`,
+          });
+          return;
+        }
+        buf = await res.arrayBuffer();
+        if (targetStatus === 'ready') {
+          this.rawBuffers.set(slot.id, buf.slice(0));
+        }
+      }
       const decoded = await ctx.decodeAudioData(buf);
       this.buffers.set(slot.id, decoded);
       this.runtime.set(slot.id, {
@@ -321,7 +400,6 @@ export class AudioAssetManager {
 
     if (!this.preloadPromise) {
       void this.ensureReady();
-      return false;
     }
 
     const chosen = this.pickSlotForCategory(category, options?.roleTag);

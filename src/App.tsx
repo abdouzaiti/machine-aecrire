@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Keyboard, Menu, Volume2, VolumeX, X } from 'lucide-react';
+import { Download, Keyboard, Menu, Volume2, VolumeX, X } from 'lucide-react';
 import { audioAssetManager } from './audio/AudioAssetManager';
 import { CarriageStage } from './components/CarriageStage';
 import { ExportModal } from './components/ExportModal';
@@ -71,6 +71,7 @@ export default function App() {
   }, []);
 
   const focusTypingSurface = useCallback(() => {
+    audioAssetManager.unlockFromGesture();
     const mobile = isTouchCapableDevice();
     if (mobile && mobileInputRef.current) {
       const input = mobileInputRef.current;
@@ -91,6 +92,21 @@ export default function App() {
       typingSurfaceRef.current?.focus({ preventScroll: true });
     }
   }, [resetMobileInputSentinel]);
+
+  // Unlock app audio immediately on first user interaction anywhere in the app
+  useEffect(() => {
+    const unlock = () => {
+      audioAssetManager.unlockFromGesture();
+    };
+    window.addEventListener('touchstart', unlock, { passive: true, capture: true });
+    window.addEventListener('pointerdown', unlock, { passive: true, capture: true });
+    window.addEventListener('keydown', unlock, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener('touchstart', unlock, { capture: true });
+      window.removeEventListener('pointerdown', unlock, { capture: true });
+      window.removeEventListener('keydown', unlock, { capture: true });
+    };
+  }, []);
 
   // Track visualViewport so when mobile keyboard opens, app + paper sit in upper visible region
   useEffect(() => {
@@ -163,6 +179,7 @@ export default function App() {
     }
 
     const handleFirstTouchOrTap = (e: Event) => {
+      audioAssetManager.unlockFromGesture();
       if (activePanel !== 'none' || mobileMenuOpen) return;
       if (!isTouchCapableDevice()) return;
       const target = e.target;
@@ -453,18 +470,21 @@ export default function App() {
           viewportBox.keyboardOpen ? 'py-1.5' : 'py-2.5 sm:py-3'
         }`}
       >
-        <a
-          href="#top"
-          onClick={(e) => {
-            e.preventDefault();
-            setActivePanel('none');
+        <button
+          type="button"
+          onClick={() => {
+            setActivePanel('export');
             setMobileMenuOpen(false);
-            focusTypingSurface();
           }}
-          className="font-display text-base sm:text-lg font-medium tracking-tight text-[#f4efe4] whitespace-nowrap shrink-0"
+          className={`flex items-center gap-1.5 rounded-lg border px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 ${
+            activePanel === 'export'
+              ? 'border-[#d6b36a] bg-[#d6b36a]/15 text-[#f5d58a]'
+              : 'border-white/15 bg-[#1e1c19] text-[#e7e2d8] hover:border-white/30 hover:bg-white/5'
+          }`}
         >
-          Precisa 1954
-        </a>
+          <Download className="h-3.5 w-3.5 text-[#d6b36a]" />
+          <span>Export</span>
+        </button>
 
         <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#b5afa2]">
           <button
@@ -630,27 +650,6 @@ export default function App() {
                 <span className="h-2 w-2 rounded-full bg-[#ef4444]" />
                 Red
               </button>
-            </div>
-
-            <div className="flex items-center gap-0.5 rounded-md border border-white/10 bg-[#1e1c19] p-0.5 font-mono-ui">
-              {([1, 1.5, 2] as const).map((spacing) => (
-                <button
-                  key={spacing}
-                  type="button"
-                  onClick={() => {
-                    typewriterEngine.setLineSpacing(spacing);
-                    focusTypingSurface();
-                  }}
-                  title={`Line spacing ${spacing}x`}
-                  className={`rounded px-2 py-1 text-xs transition-colors whitespace-nowrap shrink-0 ${
-                    snapshot.config.lineSpacing === spacing
-                      ? 'bg-[#e7e2d8] text-[#181715] font-semibold'
-                      : 'text-[#b5afa2] hover:text-white'
-                  }`}
-                >
-                  {spacing === 1.5 ? '1½' : `${spacing}×`}
-                </button>
-              ))}
             </div>
 
             {viewportBox.isMobile && (
