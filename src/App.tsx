@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Menu, Volume2, VolumeX, X } from 'lucide-react';
+import { Keyboard, Menu, Volume2, VolumeX, X } from 'lucide-react';
 import { audioAssetManager } from './audio/AudioAssetManager';
 import { CarriageStage } from './components/CarriageStage';
 import { ExportModal } from './components/ExportModal';
@@ -12,6 +12,16 @@ type ActivePanel = 'none' | 'mechanics' | 'soundbank' | 'export';
 
 const SAMPLE_DEMO_PARAGRAPH =
   'November 14, 1954.\n\nThe brass escapement clicks cleanly along the rail while each steel typebar lifts the bicolour ribbon against cotton bond paper. When the margin bell chimes six spaces before the stop, the carriage lever returns the sheet to the left margin.';
+
+const MOBILE_INPUT_SENTINEL = ' ';
+
+function isTouchCapableDevice(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(pointer: coarse)').matches ||
+    ('ontouchstart' in window && window.innerWidth <= 1024)
+  );
+}
 
 export default function App() {
   const snapshot = useSyncExternalStore(
@@ -26,28 +36,157 @@ export default function App() {
 
   const [activePanel, setActivePanel] = useState<ActivePanel>('none');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [viewportBox, setViewportBox] = useState<{
+    height: number | null;
+    offsetTop: number;
+    keyboardOpen: boolean;
+    isMobile: boolean;
+  }>(() => ({
+    height: null,
+    offsetTop: 0,
+    keyboardOpen: false,
+    isMobile: isTouchCapableDevice(),
+  }));
+
   const typingSurfaceRef = useRef<HTMLDivElement | null>(null);
   const mobileInputRef = useRef<HTMLInputElement | null>(null);
+  const isComposingRef = useRef(false);
+  const lastComposedRef = useRef('');
+  const baselineViewportRef = useRef<{ width: number; height: number }>({
+    width: typeof window !== 'undefined' ? window.innerWidth : 0,
+    height:
+      typeof window !== 'undefined'
+        ? (window.visualViewport?.height ?? window.innerHeight)
+        : 0,
+  });
 
-  const focusTypingSurface = useCallback(() => {
-    const isCoarse =
-      typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
-    if (isCoarse && mobileInputRef.current) {
-      mobileInputRef.current.focus({ preventScroll: true });
-    } else {
-      typingSurfaceRef.current?.focus({ preventScroll: true });
+  const resetMobileInputSentinel = useCallback((input: HTMLInputElement | null) => {
+    if (!input) return;
+    input.value = MOBILE_INPUT_SENTINEL;
+    try {
+      input.setSelectionRange(1, 1);
+    } catch {
+      // Ignore selection errors on unsupported input states
     }
   }, []);
 
+  const focusTypingSurface = useCallback(() => {
+    const mobile = isTouchCapableDevice();
+    if (mobile && mobileInputRef.current) {
+      const input = mobileInputRef.current;
+      if (!isComposingRef.current && input.value.length === 0) {
+        resetMobileInputSentinel(input);
+      }
+      input.focus({ preventScroll: true });
+      try {
+        if (!isComposingRef.current) {
+          const end = input.value.length;
+          input.setSelectionRange(end, end);
+        }
+      } catch {
+        // Ignore selection errors
+      }
+      window.scrollTo(0, 0);
+    } else {
+      typingSurfaceRef.current?.focus({ preventScroll: true });
+    }
+  }, [resetMobileInputSentinel]);
+
+  // Track visualViewport so when mobile keyboard opens, app + paper sit in upper visible region
   useEffect(() => {
-    typingSurfaceRef.current?.focus({ preventScroll: true });
+    const syncViewport = () => {
+      const mobile = isTouchCapableDevice();
+      const vv = window.visualViewport;
+      const vpHeight = vv ? vv.height : window.innerHeight;
+      const vpOffsetTop = vv ? vv.offsetTop : 0;
+      const width = window.innerWidth;
+
+      if (Math.abs(width - baselineViewportRef.current.width) > 80) {
+        baselineViewportRef.current = { width, height: Math.max(vpHeight, window.innerHeight) };
+      } else {
+        baselineViewportRef.current.height = Math.max(
+          baselineViewportRef.current.height,
+          vpHeight,
+          window.innerHeight
+        );
+      }
+
+      const heightDiff = baselineViewportRef.current.height - vpHeight;
+      const keyboardOpen =
+        mobile &&
+        (heightDiff > 110 ||
+          (document.activeElement === mobileInputRef.current && heightDiff > 60));
+
+      setViewportBox({
+        height: Math.round(vpHeight),
+        offsetTop: Math.max(0, Math.round(vpOffsetTop)),
+        keyboardOpen,
+        isMobile: mobile,
+      });
+
+      if (mobile && (window.scrollY !== 0 || window.scrollX !== 0)) {
+        window.scrollTo(0, 0);
+      }
+    };
+
+    syncViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncViewport);
+    vv?.addEventListener('scroll', syncViewport);
+    window.addEventListener('resize', syncViewport);
+
+    return () => {
+      vv?.removeEventListener('resize', syncViewport);
+      vv?.removeEventListener('scroll', syncViewport);
+      window.removeEventListener('resize', syncViewport);
+    };
   }, []);
 
-  // Global physical keyboard listener when no modal/drawer input is focused
+  // Attempt direct auto-focus on entry, plus immediate focus on first touch anywhere on the stage
+  useEffect(() => {
+    if (mobileInputRef.current) {
+      resetMobileInputSentinel(mobileInputRef.current);
+    }
+    focusTypingSurface();
+
+    let rafId = 0;
+    let timerId = 0;
+    if (isTouchCapableDevice()) {
+      rafId = window.requestAnimationFrame(() => {
+        focusTypingSurface();
+      });
+      timerId = window.setTimeout(() => {
+        if (activePanel === 'none' && !mobileMenuOpen) {
+          focusTypingSurface();
+        }
+      }, 120);
+    }
+
+    const handleFirstTouchOrTap = (e: Event) => {
+      if (activePanel !== 'none' || mobileMenuOpen) return;
+      if (!isTouchCapableDevice()) return;
+      const target = e.target;
+      if (target instanceof HTMLElement) {
+        if (target.closest('button, a, input, textarea, select, [role="button"]')) {
+          return;
+        }
+      }
+      focusTypingSurface();
+    };
+
+    window.addEventListener('touchend', handleFirstTouchOrTap, { passive: true, capture: true });
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
+      window.removeEventListener('touchend', handleFirstTouchOrTap, { capture: true });
+    };
+  }, [activePanel, focusTypingSurface, mobileMenuOpen, resetMobileInputSentinel]);
+
+  // Global physical keyboard listener when no modal/drawer input or mobile input is focused
   useEffect(() => {
     const isInteractiveElement = (target: EventTarget | null) => {
       if (!(target instanceof HTMLElement)) return false;
-      if (target === mobileInputRef.current) return false;
+      if (target === mobileInputRef.current) return true;
       const tag = target.tagName;
       return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
     };
@@ -155,14 +294,11 @@ export default function App() {
   const currentLineDisplay = Math.floor(snapshot.rowHalfLine / 2) + 1;
   const activeFont = TYPEWRITER_FONTS[snapshot.config.fontId];
 
-  const handleMobileInput = (e: React.FormEvent<HTMLInputElement>) => {
-    const input = e.currentTarget;
-    const val = input.value;
-    input.value = '';
-    if (!val || activePanel !== 'none') return;
+  const emitTypedText = useCallback((text: string) => {
+    if (!text) return;
     if (snapshot.autoTyping) typewriterEngine.stopAutoType();
-    for (const ch of Array.from(val)) {
-      if (ch === '\n') {
+    for (const ch of Array.from(text)) {
+      if (ch === '\n' || ch === '\r') {
         typewriterEngine.carriageReturn('Enter');
       } else if (ch === ' ') {
         typewriterEngine.space('Space');
@@ -172,34 +308,151 @@ export default function App() {
         window.setTimeout(() => typewriterEngine.releaseKey(`Touch_${ch}`), 85);
       }
     }
+  }, [snapshot.autoTyping]);
+
+  const handleMobileInput = (e: React.FormEvent<HTMLInputElement>) => {
+    const input = e.currentTarget;
+    const raw = input.value;
+    const nativeEvt = e.nativeEvent as InputEvent;
+
+    if (activePanel !== 'none') {
+      resetMobileInputSentinel(input);
+      lastComposedRef.current = '';
+      return;
+    }
+
+    if (isComposingRef.current || nativeEvt.isComposing) {
+      const stripped = raw.startsWith(MOBILE_INPUT_SENTINEL)
+        ? raw.slice(MOBILE_INPUT_SENTINEL.length)
+        : raw;
+      const prev = lastComposedRef.current;
+      if (stripped.startsWith(prev)) {
+        emitTypedText(stripped.slice(prev.length));
+      } else if (prev.startsWith(stripped)) {
+        const deleted = prev.length - stripped.length;
+        for (let i = 0; i < deleted; i += 1) {
+          typewriterEngine.backspace('Backspace');
+        }
+      } else {
+        for (let i = 0; i < prev.length; i += 1) {
+          typewriterEngine.backspace('Backspace');
+        }
+        emitTypedText(stripped);
+      }
+      lastComposedRef.current = stripped;
+      return;
+    }
+
+    lastComposedRef.current = '';
+    resetMobileInputSentinel(input);
+
+    if (raw === '') {
+      if (snapshot.autoTyping) typewriterEngine.stopAutoType();
+      typewriterEngine.backspace('Backspace');
+      return;
+    }
+
+    let typed = raw;
+    if (typed.startsWith(MOBILE_INPUT_SENTINEL)) {
+      typed = typed.slice(MOBILE_INPUT_SENTINEL.length);
+    } else if (typed.endsWith(MOBILE_INPUT_SENTINEL) && typed.length > 1) {
+      typed = typed.slice(0, -MOBILE_INPUT_SENTINEL.length);
+    }
+
+    emitTypedText(typed);
   };
 
   return (
-    <div className="h-[100dvh] w-full overflow-hidden flex flex-col bg-[#171513] text-[#e7e2d8]">
-      {/* Hidden input to summon mobile soft keyboard cleanly on touch tap */}
+    <div
+      className="fixed inset-x-0 top-0 h-[100dvh] w-full overflow-hidden flex flex-col bg-[#171513] text-[#e7e2d8]"
+      style={
+        viewportBox.height !== null
+          ? {
+              height: `${viewportBox.height}px`,
+              top: `${viewportBox.offsetTop}px`,
+            }
+          : undefined
+      }
+    >
+      {/* In-viewport, 16px non-zooming invisible input to summon mobile soft keyboard cleanly */}
       <input
         ref={mobileInputRef}
         type="text"
+        defaultValue={MOBILE_INPUT_SENTINEL}
         aria-label="Typewriter mobile keyboard input"
+        inputMode="text"
+        enterKeyHint="enter"
         autoCapitalize="none"
         autoCorrect="off"
         autoComplete="off"
         spellCheck={false}
+        onFocus={(e) => {
+          const input = e.currentTarget;
+          if (!isComposingRef.current && input.value.length === 0) {
+            resetMobileInputSentinel(input);
+          }
+          window.scrollTo(0, 0);
+        }}
+        onCompositionStart={() => {
+          isComposingRef.current = true;
+          lastComposedRef.current = '';
+        }}
+        onCompositionEnd={(e) => {
+          isComposingRef.current = false;
+          const input = e.currentTarget;
+          const raw = input.value;
+          const stripped = raw.startsWith(MOBILE_INPUT_SENTINEL)
+            ? raw.slice(MOBILE_INPUT_SENTINEL.length)
+            : raw;
+          const prev = lastComposedRef.current;
+          if (stripped.length > prev.length && stripped.startsWith(prev)) {
+            emitTypedText(stripped.slice(prev.length));
+          }
+          lastComposedRef.current = '';
+          resetMobileInputSentinel(input);
+        }}
         onInput={handleMobileInput}
         onKeyDown={(e) => {
+          if (activePanel !== 'none') return;
+          if (e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.key === 'Backspace') {
             e.preventDefault();
-            typewriterEngine.backspace('Backspace');
+            e.stopPropagation();
+            if (snapshot.autoTyping) typewriterEngine.stopAutoType();
+            typewriterEngine.backspace(e.code || 'Backspace');
+            resetMobileInputSentinel(e.currentTarget);
           } else if (e.key === 'Enter') {
             e.preventDefault();
-            typewriterEngine.carriageReturn('Enter');
+            e.stopPropagation();
+            if (snapshot.autoTyping) typewriterEngine.stopAutoType();
+            typewriterEngine.carriageReturn(e.code || 'Enter');
+          } else if (e.key === 'Tab') {
+            e.preventDefault();
+            e.stopPropagation();
+            typewriterEngine.tab(e.code || 'Tab');
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            typewriterEngine.toggleMarginRelease();
+          } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            typewriterEngine.feedPaper(-1);
+          } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            e.stopPropagation();
+            typewriterEngine.feedPaper(1);
           }
         }}
-        className="fixed -left-[9999px] top-0 h-px w-px opacity-0"
+        className="pointer-events-none fixed left-1/2 top-[24%] z-0 h-8 w-8 -translate-x-1/2 opacity-0 text-[16px] leading-none caret-transparent bg-transparent border-0 outline-none"
       />
 
       {/* Top Bar Contract: 3 zones on desktop, compact single row on phone */}
-      <header className="relative z-40 flex w-full items-center justify-between gap-4 border-b border-white/10 bg-[#171513] px-4 py-2.5 sm:px-6 sm:py-3 md:gap-8 shrink-0 print:hidden">
+      <header
+        className={`relative z-40 flex w-full items-center justify-between gap-4 border-b border-white/10 bg-[#171513] px-4 sm:px-6 md:gap-8 shrink-0 print:hidden ${
+          viewportBox.keyboardOpen ? 'py-1.5' : 'py-2.5 sm:py-3'
+        }`}
+      >
         <a
           href="#top"
           onClick={(e) => {
@@ -273,7 +526,7 @@ export default function App() {
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={mobileMenuOpen}
-            className="flex md:hidden h-9 w-9 items-center justify-center rounded-lg border border-white/15 text-[#e7e2d8] hover:bg-white/5 shrink-0"
+            className="flex md:hidden h-8 w-8 items-center justify-center rounded-lg border border-white/15 text-[#e7e2d8] hover:bg-white/5 shrink-0"
           >
             {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
@@ -316,11 +569,19 @@ export default function App() {
         className="flex flex-1 min-h-0 w-full flex-col outline-none print:hidden"
       >
         <div className="flex flex-1 min-h-0 w-full">
-          <CarriageStage snapshot={snapshot} onFocusTyping={focusTypingSurface} />
+          <CarriageStage
+            snapshot={snapshot}
+            onFocusTyping={focusTypingSurface}
+            keyboardOpen={viewportBox.keyboardOpen}
+          />
         </div>
 
         {/* Clean Unboxed Mechanical Readout & Compact Ribbon / Line Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-white/10 bg-[#1c1f1d] px-3 py-2 sm:px-6 sm:py-2.5 text-xs text-[#a8a296] shrink-0">
+        <div
+          className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-white/10 bg-[#1c1f1d] px-3 sm:px-6 text-xs text-[#a8a296] shrink-0 ${
+            viewportBox.keyboardOpen ? 'py-1.5' : 'py-2 sm:py-2.5'
+          }`}
+        >
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-ui text-[11px] sm:text-xs">
             <span>
               Col {String(snapshot.col).padStart(2, '0')}/{snapshot.config.rightMargin}
@@ -329,8 +590,12 @@ export default function App() {
             <span>Line {currentLineDisplay}</span>
             <span className="hidden sm:inline" aria-hidden="true">·</span>
             <span className="hidden sm:inline">{activeFont.label}</span>
-            <span aria-hidden="true">·</span>
-            <span>{snapshot.totalKeystrokes} strikes</span>
+            <span className={viewportBox.keyboardOpen ? 'hidden sm:inline' : ''} aria-hidden="true">
+              ·
+            </span>
+            <span className={viewportBox.keyboardOpen ? 'hidden sm:inline' : ''}>
+              {snapshot.totalKeystrokes} strikes
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 sm:gap-4">
@@ -388,6 +653,24 @@ export default function App() {
               ))}
             </div>
 
+            {viewportBox.isMobile && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (viewportBox.keyboardOpen) {
+                    mobileInputRef.current?.blur();
+                  } else {
+                    focusTypingSurface();
+                  }
+                }}
+                aria-label={viewportBox.keyboardOpen ? 'Hide phone keyboard' : 'Open phone keyboard'}
+                className="flex items-center gap-1 rounded border border-white/15 px-2 py-1 text-xs font-medium text-[#e7e2d8] hover:bg-white/5 whitespace-nowrap shrink-0"
+              >
+                <Keyboard className="h-3.5 w-3.5 text-[#d6b36a]" />
+                <span>{viewportBox.keyboardOpen ? 'Hide' : 'Keys'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -400,7 +683,14 @@ export default function App() {
               }}
               className="font-medium text-[#d6b36a] hover:text-[#f5d58a] underline-offset-4 hover:underline whitespace-nowrap shrink-0"
             >
-              {snapshot.autoTyping ? 'Stop' : <><span className="sm:hidden">Demo</span><span className="hidden sm:inline">Type Sample Paragraph</span></>}
+              {snapshot.autoTyping ? (
+                'Stop'
+              ) : (
+                <>
+                  <span className="sm:hidden">Demo</span>
+                  <span className="hidden sm:inline">Type Sample Paragraph</span>
+                </>
+              )}
             </button>
 
             <button

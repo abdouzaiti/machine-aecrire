@@ -7,6 +7,7 @@ import { typewriterEngine } from '../engine/typewriterEngine';
 interface CarriageStageProps {
   snapshot: TypewriterSnapshot;
   onFocusTyping: () => void;
+  keyboardOpen?: boolean;
 }
 
 const PAPER_PAD_X = 44;
@@ -14,7 +15,11 @@ const PAPER_TOP_PAD = 42;
 const PAPER_BOTTOM_PAD = 56;
 const LOWER_CHASSIS_HEIGHT = 172; // Height of typebar basket & lower chassis apron
 
-export const CarriageStage: React.FC<CarriageStageProps> = ({ snapshot, onFocusTyping }) => {
+export const CarriageStage: React.FC<CarriageStageProps> = ({
+  snapshot,
+  onFocusTyping,
+  keyboardOpen = false,
+}) => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageSize, setStageSize] = useState({ width: 1024, height: 560 });
 
@@ -32,10 +37,20 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({ snapshot, onFocusT
     return () => ro.disconnect();
   }, []);
 
-  const isCompactHeight = stageSize.height < 420;
+  const isVeryCompactHeight = stageSize.height < 320 || (keyboardOpen && stageSize.height < 380);
+  const isCompactHeight = stageSize.height < 430 || keyboardOpen;
   const isNarrowScreen = stageSize.width < 640;
-  const lowerChassisHeight = isCompactHeight ? 116 : isNarrowScreen ? 148 : LOWER_CHASSIS_HEIGHT;
-  const strikeLineOffsetY = Math.max(140, stageSize.height - lowerChassisHeight);
+  const lowerChassisHeight = isVeryCompactHeight
+    ? 74
+    : isCompactHeight
+      ? 98
+      : isNarrowScreen
+        ? 148
+        : LOWER_CHASSIS_HEIGHT;
+  const strikeLineOffsetY = Math.max(
+    86,
+    Math.min(stageSize.height - lowerChassisHeight, stageSize.height - 68)
+  );
   const {
     config,
     rowHalfLine,
@@ -420,14 +435,20 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({ snapshot, onFocusT
             </linearGradient>
           </defs>
         </svg>
-        {/* Subtle platen strike-point bracket */}
+        {/* Subtle platen strike-point bracket with vertical alignment hairline */}
         <div
-          className={`mx-auto -mt-8 h-6 w-3 rounded-[1px] border transition-colors ${
+          className={`mx-auto -mt-8 flex h-6 w-3 items-center justify-center rounded-[1px] border transition-colors ${
             marginLockedHit
               ? 'border-[#ef4444] bg-[#ef4444]/15'
-              : 'border-[#c89b3c]/50 bg-[#c89b3c]/10'
+              : 'border-[#c89b3c]/60 bg-[#c89b3c]/10'
           }`}
-        />
+        >
+          <span
+            className={`h-3.5 w-[1.5px] ${
+              marginLockedHit ? 'bg-[#ef4444]' : 'bg-[#c89b3c]/75'
+            }`}
+          />
+        </div>
       </div>
 
       {/* Lower Cast-Iron Chassis Apron + Semicircular Typebar Basket */}
@@ -437,8 +458,14 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({ snapshot, onFocusT
       >
         {/* Open Typebar Basket Recess */}
         <div
-          className={`relative mx-auto mt-1 w-[min(380px,92vw)] overflow-hidden rounded-b-[190px] border-x border-b border-black/60 bg-gradient-to-b from-[#111312] via-[#1a1c1b] to-[#232624] shadow-[inset_0_8px_18px_rgba(0,0,0,0.85)] ${
-            isCompactHeight ? 'h-16' : isNarrowScreen ? 'h-24' : 'h-28'
+          className={`relative mx-auto mt-0.5 w-[min(380px,92vw)] overflow-hidden rounded-b-[190px] border-x border-b border-black/60 bg-gradient-to-b from-[#111312] via-[#1a1c1b] to-[#232624] shadow-[inset_0_8px_18px_rgba(0,0,0,0.85)] ${
+            isVeryCompactHeight
+              ? 'h-9'
+              : isCompactHeight
+                ? 'h-12'
+                : isNarrowScreen
+                  ? 'h-24'
+                  : 'h-28'
           }`}
         >
           {/* Resting 44 Typebars in Semicircular Basket */}
@@ -493,11 +520,13 @@ export const CarriageStage: React.FC<CarriageStageProps> = ({ snapshot, onFocusT
         </div>
 
         {/* Brand Nameplate centered under the basket */}
-        <div className="mt-1 flex items-center justify-center gap-3 text-[11px] tracking-[0.22em] text-[#d6d0c4]/75 uppercase">
-          <span className="h-px w-8 sm:w-10 bg-white/15" />
-          <span className="font-display font-medium tracking-[0.18em]">Precisa 1954</span>
-          <span className="h-px w-8 sm:w-10 bg-white/15" />
-        </div>
+        {!isVeryCompactHeight && (
+          <div className="mt-1 flex items-center justify-center gap-3 text-[11px] tracking-[0.22em] text-[#d6d0c4]/75 uppercase">
+            <span className="h-px w-8 sm:w-10 bg-white/15" />
+            <span className="font-display font-medium tracking-[0.18em]">Precisa 1954</span>
+            <span className="h-px w-8 sm:w-10 bg-white/15" />
+          </div>
+        )}
       </div>
 
       {/* Margin Stop Warning Indicator (top-left so it never overlaps nameplate on phones) */}
